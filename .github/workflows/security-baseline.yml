@@ -1,0 +1,150 @@
+name: Bunker Security Baseline
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  promotion-policy:
+    name: Main promotion policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out pull-request head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Enforce develop-first promotion
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_REPOSITORY: ${{ github.event.pull_request.base.repo.full_name || github.repository }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$EVENT_NAME" != "pull_request" || "$BASE_REF" != "main" ]]; then
+            echo "No main pull-request promotion to validate."
+            exit 0
+          fi
+
+          if [[ "$HEAD_REPOSITORY" != "$BASE_REPOSITORY" ]]; then
+            echo "::error title=Cross-repository main promotion::Pull requests to main must originate from a branch in $BASE_REPOSITORY."
+            exit 1
+          fi
+
+          if [[ "$HEAD_REF" == "develop" ]]; then
+            echo "Normal develop-to-main promotion."
+            exit 0
+          fi
+
+          if [[ "$HEAD_REF" != security-hotfix/* ]]; then
+            echo "::error title=Invalid main promotion::Pull requests to main must come from develop. The only exception is security-hotfix/* with patch parity in develop."
+            exit 1
+          fi
+
+          git fetch --no-tags origin \
+            "+refs/heads/main:refs/remotes/origin/main" \
+            "+refs/heads/develop:refs/remotes/origin/develop"
+
+          merge_base="$(git merge-base refs/remotes/origin/main "$HEAD_SHA")"
+          commit_count="$(git rev-list --count "$merge_base..$HEAD_SHA")"
+          merge_count="$(git rev-list --count --merges "$merge_base..$HEAD_SHA")"
+
+          if [[ "$commit_count" == "0" ]]; then
+            echo "::error title=Empty security hotfix::The pull request contains no commits relative to main."
+            exit 1
+          fi
+
+          if [[ "$merge_count" != "0" ]]; then
+            echo "::error title=Non-linear security hotfix::security-hotfix/* pull requests must contain only non-merge commits so patch parity can be verified."
+            exit 1
+          fi
+
+          unmatched="$(git cherry refs/remotes/origin/develop "$HEAD_SHA" "$merge_base" | awk '$1 == "+" { print $2 }')"
+          if [[ -n "$unmatched" ]]; then
+            echo "::error title=Missing develop parity::The following security-hotfix commits have no patch-equivalent commit in develop: $unmatched"
+            exit 1
+          fi
+
+          echo "Verified: every security-hotfix patch is already present in develop."
+
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Scan commits for secrets
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_VERSION: "8.30.1"
+          GITLEAKS_ENABLE_COMMENTS: "false"
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+          GITLEAKS_ENABLE_SUMMARY: "true"
+
+  dependency-scan:
+    name: Dependency vulnerability scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Scan dependencies
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.76.1
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+          skip-dirs: .git,node_modules,vendor,dist,build,release,docs/benchmarks/runs
+
+  sast:
+    name: Static application security scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned Semgrep
+        run: python -m pip install --disable-pip-version-check semgrep==1.182.1
+
+      - name: Scan application sources
+        run: >-
+          semgrep scan
+          --config p/security-audit
+          --error
+          --severity ERROR
+          --metrics off
+          --max-target-bytes 5000000
+          --exclude .git
+          --exclude node_modules
+          --exclude vendor
+          --exclude dist
+          --exclude build
+          --exclude release
+          --exclude docs/benchmarks/runs
