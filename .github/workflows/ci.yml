@@ -59,3 +59,12 @@ jobs:
           PY
       - uses: ./.github/actions/tested-tree
         if: github.event_name == 'pull_request'
+
+  # A job after "verify" must say that a skipped "already-tested" is fine.
+  downstream:
+    needs: verify
+    if: ${{ !cancelled() && needs.verify.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "runs after a skipped already-tested"
