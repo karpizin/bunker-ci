@@ -1,0 +1,61 @@
+name: CI
+
+# Tests the shared parts of this repository on itself. "claude/**" lets a merge
+# into an ordinary branch show that the second run is skipped.
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+  schedule:
+    - cron: "29 4 * * 2"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  security:
+# This repository has no develop, so its own pull requests to main would
+    # always break the promotion policy; the push to main is scanned in full.
+    if: >-
+      github.event_name == 'pull_request' && github.base_ref != 'main'
+      || github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.event.head_commit.message, 'Merge pull request'))
+      || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/security-baseline.yml
+
+  already-tested:
+    if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      same: ${{ steps.tree.outputs.same }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: tree
+        uses: ./.github/actions/tested-tree
+
+  verify:
+    needs: already-tested
+    if: ${{ !cancelled() && needs.already-tested.outputs.same != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Lint the workflows
+        run: |
+          python3 - <<'PY'
+          import pathlib, subprocess, yaml
+          for path in sorted(pathlib.Path(".github").rglob("*.yml")):
+              data = yaml.safe_load(path.read_text())
+              jobs = (data.get("jobs") or {"action": data.get("runs", {})}).values()
+              for step in (step for job in jobs for step in job.get("steps", [])):
+                  if "run" in step:
+                      subprocess.run(["bash", "-n"], input=step["run"], text=True, check=True)
+              print("ok", path)
+          PY
+      - uses: ./.github/actions/tested-tree
+        if: github.event_name == 'pull_request'
