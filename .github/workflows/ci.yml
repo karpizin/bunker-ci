@@ -16,7 +16,12 @@ permissions:
 
 jobs:
   security:
-    if: github.event_name != 'push' || github.ref == 'refs/heads/main' || startsWith(github.event.head_commit.message, 'Merge pull request')
+# This repository has no develop, so its own pull requests to main would
+    # always break the promotion policy; the push to main is scanned in full.
+    if: >-
+      github.event_name == 'pull_request' && github.base_ref != 'main'
+      || github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.event.head_commit.message, 'Merge pull request'))
+      || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/security-baseline.yml
 
   already-tested:
