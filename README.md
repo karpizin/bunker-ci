@@ -17,7 +17,7 @@ GitHub bills every job for at least a minute, and the checks take seconds:
 | Dependency vulnerability scan | Trivy, HIGH and CRITICAL with a fix available |
 | Static application security scan | Semgrep `p/security-audit`, ERROR severity |
 
-A failed check does not stop the others. The dependency and source scans are
+A failed check does not stop the others, and the job fails at the end. The dependency and source scans are
 skipped for a pull request that touches only documents and for its merge into a
 branch other than `main`. Secrets are always searched for.
 
