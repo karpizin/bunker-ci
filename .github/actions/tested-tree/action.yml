@@ -1,0 +1,63 @@
+name: Tested tree
+description: >-
+  In a pull request, records the files that were tested. In a push, tells
+  whether a successful pull-request run has tested exactly the same files.
+
+inputs:
+  token:
+    description: 'Token with "actions: read", for a push'
+    default: ${{ github.token }}
+
+outputs:
+  same:
+    description: '"true" when the tests may be skipped'
+    value: ${{ steps.find.outputs.same }}
+
+runs:
+  using: composite
+  steps:
+    - id: name
+      shell: bash
+      run: |
+        set -euo pipefail
+        path="${GITHUB_WORKFLOW_REF%@*}"
+        path="${path#"$GITHUB_REPOSITORY/"}"
+        tree="$(git rev-parse 'HEAD^{tree}')"
+        file="$(basename "$path")"
+        {
+          echo "path=$path"
+          echo "name=tested-${file%.*}-$tree"
+        } >> "$GITHUB_OUTPUT"
+        echo "$tree" > "$RUNNER_TEMP/tested-tree.txt"
+
+    - if: github.event_name == 'pull_request'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.name.outputs.name }}
+        path: ${{ runner.temp }}/tested-tree.txt
+        retention-days: 14
+        overwrite: true
+
+    # Whatever goes wrong here, the answer is "not tested".
+    - id: find
+      if: github.event_name == 'push' && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/')
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        NAME: ${{ steps.name.outputs.name }}
+        WORKFLOW: ${{ steps.name.outputs.path }}
+      run: |
+        same=false
+        runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$NAME&per_page=20" \
+          --jq '.artifacts[] | select(.expired | not) | .workflow_run.id' || true)"
+        for run in $runs; do
+          case "$run" in *[!0-9]*) continue ;; esac
+          found="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" \
+            --jq '[.event, .conclusion, (.path | split("@")[0]), .head_repository.full_name] | join(" ")' || true)"
+          if [[ "$found" == "pull_request success $WORKFLOW $GITHUB_REPOSITORY" ]]; then
+            same=true
+            echo "The same files passed in run $run."
+            break
+          fi
+        done
+        echo "same=$same" | tee -a "$GITHUB_OUTPUT"
